@@ -1,0 +1,317 @@
+{% extends "base.html" %}
+
+{% block title %}Downtime Calendar - CMMS{% endblock %}
+
+{% block content %}
+<div class="page-header downtime-header">
+    <div>
+        <h2>Downtime Calendar</h2>
+        <p class="subtitle">Plan maintenance by part, view upcoming windows, and set repeat intervals.</p>
+    </div>
+    <a href="#new-schedule" class="btn btn-primary">＋ Schedule Downtime</a>
+</div>
+
+<div class="info-box downtime-explainer">
+    <p><strong>Upcoming means booked, not stopped.</strong> Production continues until the scheduled start time. At that time, the HMI marks the line as Scheduled Downtime. An unexpected fault before then remains Unscheduled Downtime.</p>
+    <p>Maintenance records automatically plan a one-time 30-minute window before the next due date. Temperature warnings at 60 °C can also create an upcoming 30-minute CMMS window and a separate risk event. Unexpected HMI faults are logged individually and marked resolved when the HMI recovers; you can also report an emergency manually below.</p>
+</div>
+
+<section class="section event-report-panel">
+    <h3 class="section-title">Log a spontaneous risk or emergency</h3>
+    <p class="section-intro">Use this for an unexpected issue that does not follow a recurring maintenance plan. HMI temperature warnings and faults are added here automatically. A manual risk report logs the event; use the calendar above to book its maintenance window.</p>
+    <form method="POST" action="{{ url_for('report_downtime_event') }}" class="schedule-form">
+        <div class="schedule-form-grid">
+            <div class="form-group">
+                <label for="event_type">Event type *</label>
+                <select id="event_type" name="event_type" class="form-input" required>
+                    <option value="Predictive Fault Risk">Predictive fault risk</option>
+                    <option value="Unexpected Fault">Unexpected fault / emergency</option>
+                </select>
+            </div>
+            <div class="form-group">
+                <label for="event_part_id">Affected part (optional)</label>
+                <select id="event_part_id" name="part_id" class="form-input">
+                    <option value="">Whole production line</option>
+                    {% for part in parts %}<option value="{{ part.id }}">{{ part.name }}</option>{% endfor %}
+                </select>
+            </div>
+            <div class="form-group">
+                <label for="detected_at">Detected at *</label>
+                <input id="detected_at" name="detected_at" type="datetime-local" class="form-input" value="{{ default_detected }}" required>
+            </div>
+            <div class="form-group">
+                <label for="temperature">Temperature (°C, optional)</label>
+                <input id="temperature" name="temperature" type="number" class="form-input" step="0.1" placeholder="e.g. 54.8">
+            </div>
+            <div class="form-group schedule-reason">
+                <label for="event_reason">What happened / risk observed? *</label>
+                <textarea id="event_reason" name="reason" class="form-input" rows="2" maxlength="300" placeholder="Describe the emergency, warning, or fault risk." required></textarea>
+            </div>
+        </div>
+        <div class="form-actions"><button type="submit" class="btn btn-primary">Log Event</button></div>
+    </form>
+</section>
+
+<section class="section" id="spontaneous-events">
+    <h3 class="section-title">Spontaneous downtime &amp; risk log</h3>
+    <p class="section-intro">Each row is a single event. Predictive risks can create a planned window; unexpected faults are tracked separately until resolved.</p>
+    <div id="downtime-event-empty" class="empty-state compact-empty" {% if events %}hidden{% endif %}><h3>No spontaneous events recorded</h3><p>Automatic HMI risks and faults, or events you log above, will appear here.</p></div>
+    <div id="downtime-event-table-wrap" class="table-scroll" {% if not events %}hidden{% endif %}>
+        <table class="data-table">
+            <thead><tr><th>Status</th><th>Event</th><th>Part / machine</th><th>Detected</th><th>Temperature</th><th>Details</th><th>Source</th><th>Action</th></tr></thead>
+            <tbody id="downtime-event-rows">
+                {% for event in events %}
+                <tr>
+                    <td>
+                        {% if event.status == 'Active' %}<span class="badge badge-danger">Active fault</span>
+                        {% elif event.status == 'Resolved' %}<span class="badge badge-success">Resolved</span>
+                        {% elif event.status == 'Window Scheduled' %}<span class="badge badge-warning">Window scheduled</span>
+                        {% else %}<span class="badge">{{ event.status }}</span>{% endif %}
+                    </td>
+                    <td>{{ event.event_type }}</td>
+                    <td>{{ event.part_name }}</td>
+                    <td>{{ event.detected_at[:16].replace('T', ' ') }}</td>
+                    <td>{% if event.temperature is not none %}{{ '%.1f'|format(event.temperature) }} °C{% else %}—{% endif %}</td>
+                    <td>{{ event.reason }}{% if event.resolved_at %}<br><small>Resolved {{ event.resolved_at[:16].replace('T', ' ') }}</small>{% endif %}</td>
+                    <td>{{ event.source }}</td>
+                    <td>
+                        {% if event.status == 'Active' %}
+                        <form method="POST" action="{{ url_for('resolve_downtime_event', event_id=event.id) }}">
+                            <button type="submit" class="btn btn-secondary btn-sm">Mark resolved</button>
+                        </form>
+                        {% else %}—{% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+
+<script>
+(function () {
+    const endpoint = {{ url_for('api_record_downtime_event')|tojson }};
+    const body = document.getElementById('downtime-event-rows');
+    const table = document.getElementById('downtime-event-table-wrap');
+    const empty = document.getElementById('downtime-event-empty');
+    const statusStyle = {
+        'Active': ['badge-danger', 'Active fault'],
+        'Resolved': ['badge-success', 'Resolved'],
+        'Window Scheduled': ['badge-warning', 'Window scheduled'],
+        'Risk Reported': ['', 'Risk reported']
+    };
+    function cell(row, value) {
+        const td = document.createElement('td');
+        td.textContent = value || '—';
+        row.appendChild(td);
+        return td;
+    }
+    async function refreshIncidentLog() {
+        try {
+            const response = await fetch(endpoint, { cache: 'no-store' });
+            if (!response.ok) return;
+            const events = await response.json();
+            body.replaceChildren();
+            table.hidden = events.length === 0;
+            empty.hidden = events.length !== 0;
+            for (const event of events) {
+                const row = document.createElement('tr');
+                const statusCell = document.createElement('td');
+                const badge = document.createElement('span');
+                const [style, label] = statusStyle[event.status] || ['', event.status];
+                badge.className = `badge ${style}`;
+                badge.textContent = label;
+                statusCell.appendChild(badge);
+                row.appendChild(statusCell);
+                cell(row, event.event_type);
+                cell(row, event.part_name);
+                cell(row, (event.detected_at || '').replace('T', ' ').slice(0, 16));
+                cell(row, event.temperature == null ? '—' : `${Number(event.temperature).toFixed(1)} °C`);
+                cell(row, event.resolved_at
+                    ? `${event.reason} (Resolved ${event.resolved_at.replace('T', ' ').slice(0, 16)})`
+                    : event.reason);
+                cell(row, event.source);
+                const action = document.createElement('td');
+                if (event.status === 'Active') {
+                    const form = document.createElement('form');
+                    form.method = 'POST';
+                    form.action = `/downtime/events/${event.id}/resolve`;
+                    const button = document.createElement('button');
+                    button.type = 'submit';
+                    button.className = 'btn btn-secondary btn-sm';
+                    button.textContent = 'Mark resolved';
+                    form.appendChild(button);
+                    action.appendChild(form);
+                } else {
+                    action.textContent = '—';
+                }
+                row.appendChild(action);
+                body.appendChild(row);
+            }
+        } catch (_) {
+            // Keep the last visible event list if the CMMS is briefly offline.
+        }
+    }
+    window.setInterval(refreshIncidentLog, 5000);
+})();
+</script>
+
+<section class="calendar-panel">
+    <div class="calendar-toolbar">
+        <a class="btn btn-secondary" href="{{ url_for('downtime', month=previous_month) }}">‹ Previous</a>
+        <h3>{{ month_title }}</h3>
+        <a class="btn btn-secondary" href="{{ url_for('downtime', month=next_month) }}">Next ›</a>
+    </div>
+    <div class="calendar-grid calendar-weekdays">
+        {% for weekday in ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] %}
+        <div>{{ weekday }}</div>
+        {% endfor %}
+    </div>
+    <div class="calendar-grid calendar-days">
+        {% for cell in cells %}
+        <div class="calendar-day {% if not cell.in_month %}outside-month{% endif %} {% if cell.is_today %}today{% endif %}">
+            <div class="calendar-day-number">{{ cell.date.day }}{% if cell.is_today %}<span>Today</span>{% endif %}</div>
+            {% for event in cell.events[:3] %}
+            <div class="calendar-event {% if event.status == 'Active' %}event-active{% elif event.status == 'Completed' %}event-completed{% endif %}" title="{{ event.reason or event.source }}">
+                <strong>{{ event.start_at[11:16] }}</strong> {{ event.title or event.part_name }}
+            </div>
+            {% endfor %}
+            {% if cell.events|length > 3 %}
+            <small class="calendar-more">+{{ cell.events|length - 3 }} more</small>
+            {% endif %}
+        </div>
+        {% endfor %}
+    </div>
+</section>
+
+<section class="section" id="new-schedule">
+    <h3 class="section-title">Create a downtime schedule</h3>
+    {% if parts %}
+    <form method="POST" action="{{ url_for('create_downtime_schedule') }}" class="schedule-form">
+        <div class="schedule-form-grid">
+            <div class="form-group">
+                <label for="part_id">Part / machine *</label>
+                <select id="part_id" name="part_id" class="form-input" required>
+                    {% for part in parts %}
+                    <option value="{{ part.id }}">{{ part.name }}{% if part.location %} — {{ part.location }}{% endif %}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="form-group">
+                <label for="title">Schedule name *</label>
+                <input id="title" name="title" class="form-input" required maxlength="100" placeholder="e.g. Weekly cap feeder inspection">
+            </div>
+            <div class="form-group">
+                <label for="start_at">First start date and time *</label>
+                <input id="start_at" name="start_at" type="datetime-local" class="form-input" required value="{{ default_start }}">
+                <small>Uses the computer's local time.</small>
+            </div>
+            <div class="form-group">
+                <label for="duration_minutes">Duration (minutes) *</label>
+                <input id="duration_minutes" name="duration_minutes" type="number" class="form-input" min="1" max="10080" value="30" required>
+                <small>Maximum: 7 days (10,080 minutes).</small>
+            </div>
+            <div class="form-group recurrence-controls">
+                <label for="recurrence_every">Repeat every</label>
+                <div class="recurrence-row">
+                    <input id="recurrence_every" name="recurrence_every" type="number" class="form-input" min="1" max="999999" value="1">
+                    <select id="recurrence_unit" name="recurrence_unit" class="form-input">
+                        <option value="once">One time only</option>
+                        <option value="minutes">Minute(s)</option>
+                        <option value="hours">Hour(s)</option>
+                        <option value="days">Day(s)</option>
+                        <option value="weeks">Week(s)</option>
+                        <option value="months">Month(s)</option>
+                        <option value="years">Year(s)</option>
+                    </select>
+                </div>
+                <small>Examples: every 1 week, every 3 months, or every 2 years.</small>
+            </div>
+            <div class="form-group">
+                <label for="repeat_until">Stop repeating after (optional)</label>
+                <input id="repeat_until" name="repeat_until" type="date" class="form-input">
+                <small>Leave blank to repeat until you remove the schedule.</small>
+            </div>
+            <div class="form-group schedule-reason">
+                <label for="reason">Reason / work to perform</label>
+                <textarea id="reason" name="reason" class="form-input" rows="3" maxlength="300" placeholder="Describe the inspection, service, or planned work."></textarea>
+            </div>
+        </div>
+        <div class="form-actions">
+            <button type="submit" class="btn btn-primary">Save Schedule</button>
+        </div>
+    </form>
+    {% else %}
+    <div class="empty-state">
+        <h3>Add a part before scheduling maintenance</h3>
+        <p>Each schedule belongs to one CMMS part. Create the relevant parts first, then return here to schedule them independently.</p>
+        <a href="{{ url_for('add_part') }}" class="btn btn-primary">Add a Part</a>
+    </div>
+    {% endif %}
+</section>
+
+<section class="section">
+    <h3 class="section-title">Recurring schedules</h3>
+    {% if rules %}
+    <div class="schedule-rule-list">
+        {% for rule in rules %}
+        <article class="schedule-rule-card">
+            <div>
+                <div class="schedule-rule-heading">
+                    <h4>{{ rule.title }}</h4>
+                    {% if rule.recurrence_unit == 'once' %}
+                    <span class="badge badge-success">One time</span>
+                    {% else %}
+                    <span class="badge badge-warning">Every {{ rule.recurrence_every }} {{ rule.recurrence_unit }}</span>
+                    {% endif %}
+                </div>
+                <p><strong>Part:</strong> {{ rule.part_name }} · <strong>Duration:</strong> {{ rule.duration_minutes }} min</p>
+                <p><strong>Next:</strong> {{ rule.next_start_at[:16].replace('T', ' ') if rule.next_start_at else 'No future occurrence' }}{% if rule.repeat_until %} · <strong>Until:</strong> {{ rule.repeat_until }}{% endif %}</p>
+                {% if rule.reason %}<p class="rule-reason">{{ rule.reason }}</p>{% endif %}
+            </div>
+            <form method="POST" action="{{ url_for('delete_downtime_schedule', rule_id=rule.id) }}" onsubmit="return confirm('Remove this recurring downtime schedule?');">
+                <button type="submit" class="btn btn-secondary">Remove</button>
+            </form>
+        </article>
+        {% endfor %}
+    </div>
+    {% else %}
+    <div class="empty-state compact-empty">
+        <h3>No recurring schedules</h3>
+        <p>Create a schedule above. It will appear here and on the calendar.</p>
+    </div>
+    {% endif %}
+</section>
+
+<section class="section">
+    <h3 class="section-title">Windows on this calendar</h3>
+    {% if schedules %}
+    <div class="table-scroll">
+        <table class="data-table">
+            <thead><tr><th>Status</th><th>Part / machine</th><th>Start</th><th>End</th><th>Schedule</th><th>Reason</th><th>Action</th></tr></thead>
+            <tbody>
+                {% for item in schedules %}
+                <tr>
+                    <td>{% if item.status == 'Active' %}<span class="badge badge-warning">Active now</span>{% elif item.status == 'Upcoming' %}<span class="badge badge-success">Upcoming</span>{% else %}<span class="badge">Completed</span>{% endif %}</td>
+                    <td>{{ item.part_name }}</td>
+                    <td>{{ item.start_at[:16].replace('T', ' ') }}</td>
+                    <td>{{ item.end_at[:16].replace('T', ' ') }}</td>
+                    <td>{{ item.title or item.source }}</td>
+                    <td>{{ item.reason or 'Preventive maintenance' }}{% if item.temperature is not none %}<br><small>Warning temperature: {{ '%.1f'|format(item.temperature) }} °C</small>{% endif %}</td>
+                    <td>
+                        {% if item.status != 'Completed' %}
+                        <form method="POST" action="{{ url_for('cancel_downtime_window', schedule_type=item.cancel_type, schedule_id=item.rule_id if item.cancel_type == 'rule' else item.id) }}" onsubmit="return confirm('{% if item.cancel_type == 'rule' %}Cancel this schedule and all future occurrences?{% else %}Cancel this planned downtime window?{% endif %}');">
+                            <button type="submit" class="btn btn-secondary btn-sm">{% if item.cancel_type == 'rule' %}Cancel series{% else %}Cancel{% endif %}</button>
+                        </form>
+                        {% else %}—{% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <div class="empty-state compact-empty"><p>No windows fall in this calendar view.</p></div>
+    {% endif %}
+</section>
+{% endblock %}

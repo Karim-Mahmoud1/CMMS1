@@ -1,0 +1,14 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "CMMS Flask App",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/CMMS/cmms_app.py",
+      "cwd": "${workspaceFolder}/CMMS",
+      "console": "integratedTerminal",
+      "justMyCode": true
+    }
+  ]
+}
